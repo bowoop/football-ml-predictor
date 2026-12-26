@@ -178,7 +178,26 @@ def run_full_prediction(
     top_scores = []
     for idx in flat_idx:
         hg, ag = divmod(int(idx), mat.shape[1])
-        top_scores.append({"Skor": f"{hg} - {ag}", "Probabilitas": float(mat[hg, ag])})
+        outcome_lbl = f"{home_team} Menang" if hg > ag else ("Seri" if hg == ag else f"{away_team} Menang")
+        top_scores.append({"Skor": f"{hg} - {ag}", "Hasil": outcome_lbl, "Probabilitas": float(mat[hg, ag])})
+
+    # Outcome-consistent predicted score (avoids the Poisson 1-1 mode paradox when one side is favored)
+    if p_home >= p_draw and p_home >= p_away:
+        outcome_mask = grid_h > grid_a
+    elif p_away >= p_home and p_away >= p_draw:
+        outcome_mask = grid_a > grid_h
+    else:
+        outcome_mask = grid_h == grid_a
+
+    masked_probs = np.where(outcome_mask, mat, -1.0)
+    max_masked_prob = float(masked_probs.max())
+    # Among scores within 0.5% of the top outcome score, prefer the one closest to (lambda_home, lambda_away)
+    near_top = np.argwhere(masked_probs >= max_masked_prob - 0.005)
+    best_h, best_a = min(
+        ((int(r), int(c)) for r, c in near_top),
+        key=lambda pair: (pair[0] - lam_h) ** 2 + (pair[1] - lam_a) ** 2,
+    )
+    predicted_score = {"Skor": f"{best_h} - {best_a}", "Probabilitas": float(mat[best_h, best_a])}
 
     out: dict[str, Any] = {
         "home": home_team,
@@ -204,6 +223,7 @@ def run_full_prediction(
             "p_over_25": p_over_25,
             "p_btts": p_btts,
             "matrix": mat,
+            "predicted_score": predicted_score,
             "top_scores": top_scores,
         },
         "scorers": {"home": [], "away": []},
@@ -539,8 +559,13 @@ def main() -> None:
         c1.metric(f"{selected_home} Menang", f"{sc['p_home'] * 100:.1f}%")
         c2.metric("Seri (Draw)", f"{sc['p_draw'] * 100:.1f}%")
         c3.metric(f"{selected_away} Menang", f"{sc['p_away'] * 100:.1f}%")
-        top_score = sc["top_scores"][0]
-        c4.metric("Skor Paling Mungkin", top_score["Skor"], f"{top_score['Probabilitas'] * 100:.1f}%")
+        pred_sc = sc["predicted_score"]
+        c4.metric(
+            "Prediksi Skor",
+            pred_sc["Skor"],
+            f"{pred_sc['Probabilitas'] * 100:.1f}%",
+            help="Skor paling mungkin yang konsisten dengan hasil W/D/L tertinggi & ekspektasi gol (λ).",
+        )
 
         st.plotly_chart(
             build_wdl_bar(selected_home, selected_away, sc["p_home"], sc["p_draw"], sc["p_away"]),
@@ -579,7 +604,7 @@ def main() -> None:
             top_df = pd.DataFrame(sc["top_scores"][:5])
             top_df["Probabilitas (%)"] = (top_df["Probabilitas"] * 100.0).round(2)
             st.dataframe(
-                top_df[["Skor", "Probabilitas (%)"]],
+                top_df[["Skor", "Hasil", "Probabilitas (%)"]],
                 use_container_width=True,
                 hide_index=True,
                 column_config={
