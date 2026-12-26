@@ -181,22 +181,20 @@ def run_full_prediction(
         outcome_lbl = f"{home_team} Menang" if hg > ag else ("Seri" if hg == ag else f"{away_team} Menang")
         top_scores.append({"Skor": f"{hg} - {ag}", "Hasil": outcome_lbl, "Probabilitas": float(mat[hg, ag])})
 
-    # Outcome-consistent predicted score (avoids the Poisson 1-1 mode paradox when one side is favored)
-    if p_home >= p_draw and p_home >= p_away:
-        outcome_mask = grid_h > grid_a
-    elif p_away >= p_home and p_away >= p_draw:
-        outcome_mask = grid_a > grid_h
-    else:
+    # Outcome-consistent predicted score:
+    # - If Home and Away win probabilities are close (< 8% gap), pick the best Draw score (0-0 / 1-1 / 2-2).
+    # - Otherwise pick the exact highest-probability scoreline inside the favored team's win region
+    #   (naturally yielding 1-0, 2-0, 2-1, 3-0, 3-1, 0-1, 0-2, 1-2, etc. without forcing 2-1).
+    if abs(p_home - p_away) < 0.08 and p_draw >= 0.24:
         outcome_mask = grid_h == grid_a
+    elif p_home >= p_away:
+        outcome_mask = grid_h > grid_a
+    else:
+        outcome_mask = grid_a > grid_h
 
     masked_probs = np.where(outcome_mask, mat, -1.0)
-    max_masked_prob = float(masked_probs.max())
-    # Among scores within 0.5% of the top outcome score, prefer the one closest to (lambda_home, lambda_away)
-    near_top = np.argwhere(masked_probs >= max_masked_prob - 0.005)
-    best_h, best_a = min(
-        ((int(r), int(c)) for r, c in near_top),
-        key=lambda pair: (pair[0] - lam_h) ** 2 + (pair[1] - lam_a) ** 2,
-    )
+    best_flat = int(np.argmax(masked_probs))
+    best_h, best_a = divmod(best_flat, mat.shape[1])
     predicted_score = {"Skor": f"{best_h} - {best_a}", "Probabilitas": float(mat[best_h, best_a])}
 
     out: dict[str, Any] = {

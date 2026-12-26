@@ -51,7 +51,7 @@ class MultiOutputStatsModel:
         self.feature_cols: list[str] = []
         self.estimators: dict[str, Any] = {}
 
-    def _build_estimator(self) -> Any:
+    def _build_estimator(self, n_train: int = 0) -> Any:
         if self.backend == "ridge":
             from sklearn.linear_model import RidgeCV
             from sklearn.pipeline import make_pipeline
@@ -64,24 +64,27 @@ class MultiOutputStatsModel:
             return CatBoostRegressor(
                 iterations=self.n_estimators,
                 learning_rate=0.03,
-                depth=4,
-                l2_leaf_reg=10.0,
+                depth=5 if n_train >= 2000 else 4,
+                l2_leaf_reg=5.0 if n_train >= 2000 else 10.0,
                 random_seed=self.seed,
                 verbose=0,
             )
         from lightgbm import LGBMRegressor
 
+        # Adaptive capacity: larger 10k-match datasets need deeper trees so strong vs weak teams
+        # are not over-compressed toward the league average (~1.5 vs 1.2).
+        is_large = n_train >= 2000
         return LGBMRegressor(
             n_estimators=self.n_estimators,
             learning_rate=0.03,
-            num_leaves=7,
-            max_depth=3,
-            subsample=0.75,
+            num_leaves=15 if is_large else 7,
+            max_depth=5 if is_large else 3,
+            subsample=0.8 if is_large else 0.75,
             subsample_freq=1,
-            colsample_bytree=0.6,
-            min_child_samples=20,
-            reg_alpha=1.0,
-            reg_lambda=5.0,
+            colsample_bytree=0.7 if is_large else 0.6,
+            min_child_samples=25 if is_large else 20,
+            reg_alpha=0.5 if is_large else 1.0,
+            reg_lambda=2.0 if is_large else 5.0,
             random_state=self.seed,
             verbosity=-1,
         )
@@ -94,11 +97,12 @@ class MultiOutputStatsModel:
     ) -> "MultiOutputStatsModel":
         self.feature_cols = list(feature_cols)
         X_train = train_df[self.feature_cols]
+        n_train = len(X_train)
         has_val = val_df is not None and not val_df.empty
 
         for target in self.targets:
             y_train = train_df[target].astype(float)
-            est = self._build_estimator()
+            est = self._build_estimator(n_train=n_train)
             if has_val and self.backend == "catboost":
                 est.fit(
                     X_train,
