@@ -77,7 +77,7 @@ def fetch_upcoming_fixtures(
     for comp in competitions:
         url = f"{FOOTBALL_DATA_BASE_URL}/competitions/{comp}/matches"
         params = {
-            "status": "SCHEDULED,TIMED",
+            "status": "SCHEDULED,TIMED,IN_PLAY,PAUSED",
             "dateFrom": today.isoformat(),
             "dateTo": date_to.isoformat(),
         }

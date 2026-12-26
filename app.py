@@ -455,7 +455,11 @@ def main() -> None:
 
                 if not valid_fixtures.empty:
                     labels = [
-                        f"[{r.get('league', 'PL')}] {pd.to_datetime(r['utc_date']).strftime('%d %b %H:%M')} — {r['home_team']} vs {r['away_team']}"
+                        (
+                            f"{'🔴 LIVE ' if r.get('status') in ('IN_PLAY', 'PAUSED') else ''}"
+                            f"[{r.get('league', 'PL')}] {pd.to_datetime(r['utc_date']).strftime('%d %b %H:%M')} — "
+                            f"{r['home_team']} vs {r['away_team']}"
+                        )
                         for _, r in valid_fixtures.iterrows()
                     ]
                     pick_idx = st.selectbox("Pilih Laga", range(len(labels)), format_func=lambda i: labels[i])
