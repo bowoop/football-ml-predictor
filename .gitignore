@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+colab_bundle.zip
+.ipynb_checkpoints/
+.DS_Store

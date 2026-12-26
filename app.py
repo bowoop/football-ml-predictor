@@ -1,0 +1,555 @@
+"""Interactive Streamlit dashboard for the multi-stage Football ML Predictor.
+
+Run locally:
+    streamlit run app.py
+
+Run in Google Colab (with tunnel):
+    !streamlit run app.py --server.port 8501 --server.headless true
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from src.config import (
+    ARTIFACT_ROOT,
+    LIVE_COMPETITION_CODES,
+    LIVE_COMPETITIONS,
+    MATCH_FEATURES_PATH,
+    METRICS_SUMMARY_PATH,
+    PLAYER_FEATURES_PATH,
+    STAGE1_MODEL_PATH,
+    STAGE2_MODEL_PATH,
+    STAGE3_MODEL_PATH,
+    STAGE4_MODEL_PATH,
+    TIME_BINS,
+    TIMING_FEATURES_PATH,
+)
+from src.fixtures import UPCOMING_FIXTURES_PATH, fetch_upcoming_fixtures
+from src.predict import (
+    _build_fixture_feature_row,
+    _predict_goal_timing,
+    _predict_team_scorers,
+)
+from src.train_score import ScoreDistributionModel  # noqa: F401
+from src.train_stats import MultiOutputStatsModel  # noqa: F401
+
+st.set_page_config(
+    page_title="Football ML Predictor",
+    page_icon="⚽",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+# ---------------------------------------------------------------------------
+# Cached Artifact Loaders
+# ---------------------------------------------------------------------------
+@st.cache_resource(show_spinner=False)
+def load_models() -> dict[str, Any]:
+    models: dict[str, Any] = {}
+    if STAGE1_MODEL_PATH.exists():
+        models["stage1"] = joblib.load(STAGE1_MODEL_PATH)
+    if STAGE2_MODEL_PATH.exists():
+        models["stage2"] = joblib.load(STAGE2_MODEL_PATH)
+    if STAGE3_MODEL_PATH.exists():
+        models["stage3"] = joblib.load(STAGE3_MODEL_PATH)
+    if STAGE4_MODEL_PATH.exists():
+        models["stage4"] = joblib.load(STAGE4_MODEL_PATH)
+    return models
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_tables() -> dict[str, pd.DataFrame]:
+    tables: dict[str, pd.DataFrame] = {}
+    if MATCH_FEATURES_PATH.exists():
+        tables["match_features"] = pd.read_parquet(MATCH_FEATURES_PATH)
+    if PLAYER_FEATURES_PATH.exists():
+        tables["player_features"] = pd.read_parquet(PLAYER_FEATURES_PATH)
+    if TIMING_FEATURES_PATH.exists():
+        tables["timing_features"] = pd.read_parquet(TIMING_FEATURES_PATH)
+    if UPCOMING_FIXTURES_PATH.exists():
+        tables["upcoming_fixtures"] = pd.read_parquet(UPCOMING_FIXTURES_PATH)
+    return tables
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_metrics_summary() -> dict[str, Any]:
+    if METRICS_SUMMARY_PATH.exists():
+        return json.loads(METRICS_SUMMARY_PATH.read_text(encoding="utf-8"))
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Prediction Engine (Reusing Loaded Cached Models)
+# ---------------------------------------------------------------------------
+def run_full_prediction(
+    home_team: str,
+    away_team: str,
+    models: dict[str, Any],
+    tables: dict[str, pd.DataFrame],
+) -> dict[str, Any]:
+    match_feats = tables["match_features"]
+    s1_model = models["stage1"]
+    s2_model = models["stage2"]
+
+    X_match = _build_fixture_feature_row(match_feats, home_team, away_team, s1_model.feature_cols)
+    s1_pred = s1_model.predict(X_match).iloc[0]
+
+    lam_h_arr, lam_a_arr = s2_model.calibrate_lambdas(
+        np.array([s1_pred["pred_xg_home"]]),
+        np.array([s1_pred["pred_xg_away"]]),
+    )
+    lam_h, lam_a = float(lam_h_arr[0]), float(lam_a_arr[0])
+    mat = s2_model.predict_score_matrix(lam_h, lam_a)
+
+    p_home = float(np.tril(mat, k=-1).sum())
+    p_draw = float(np.trace(mat))
+    p_away = float(np.triu(mat, k=1).sum())
+
+    # Derived markets from 6x6 exact score matrix
+    grid_h, grid_a = np.indices(mat.shape)
+    p_over_25 = float(mat[(grid_h + grid_a) >= 3].sum())
+    p_btts = float(mat[(grid_h >= 1) & (grid_a >= 1)].sum())
+
+    flat_idx = np.argsort(mat.ravel())[::-1][:6]
+    top_scores = []
+    for idx in flat_idx:
+        hg, ag = divmod(int(idx), mat.shape[1])
+        top_scores.append({"Skor": f"{hg} - {ag}", "Probabilitas": float(mat[hg, ag])})
+
+    out: dict[str, Any] = {
+        "home": home_team,
+        "away": away_team,
+        "stats": {
+            "xg_home": float(s1_pred["pred_xg_home"]),
+            "xg_away": float(s1_pred["pred_xg_away"]),
+            "shots_home": float(s1_pred["pred_shots_home"]),
+            "shots_away": float(s1_pred["pred_shots_away"]),
+            "sot_home": float(s1_pred["pred_shots_on_target_home"]),
+            "sot_away": float(s1_pred["pred_shots_on_target_away"]),
+            "poss_home": float(s1_pred["pred_possession_home"]),
+            "poss_away": float(s1_pred["pred_possession_away"]),
+        },
+        "score": {
+            "lambda_home": lam_h,
+            "lambda_away": lam_a,
+            "p_home": p_home,
+            "p_draw": p_draw,
+            "p_away": p_away,
+            "p_over_25": p_over_25,
+            "p_btts": p_btts,
+            "matrix": mat,
+            "top_scores": top_scores,
+        },
+        "scorers": {"home": [], "away": []},
+        "timing": {"home": {}, "away": {}},
+    }
+
+    if "stage3" in models and "player_features" in tables and not tables["player_features"].empty:
+        pf = tables["player_features"]
+        out["scorers"]["home"] = _predict_team_scorers(home_team, 1, lam_h, pf, models["stage3"], top_k=5)
+        out["scorers"]["away"] = _predict_team_scorers(away_team, 0, lam_a, pf, models["stage3"], top_k=5)
+
+    if "stage4" in models and "timing_features" in tables and not tables["timing_features"].empty:
+        tf = tables["timing_features"]
+        out["timing"]["home"] = _predict_goal_timing(home_team, away_team, 1, tf, models["stage4"])
+        out["timing"]["away"] = _predict_goal_timing(away_team, home_team, 0, tf, models["stage4"])
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Plotly Chart Builders
+# ---------------------------------------------------------------------------
+def build_wdl_bar(home: str, away: str, p_home: float, p_draw: float, p_away: float) -> go.Figure:
+    fig = go.Figure()
+    segments = [
+        (f"{home} Menang", p_home * 100, "#10B981"),
+        ("Seri", p_draw * 100, "#64748B"),
+        (f"{away} Menang", p_away * 100, "#3B82F6"),
+    ]
+    for label, pct, color in segments:
+        fig.add_trace(
+            go.Bar(
+                name=label,
+                y=["Outcome"],
+                x=[pct],
+                orientation="h",
+                marker_color=color,
+                text=f"{pct:.1f}%",
+                textposition="inside",
+                insidetextanchor="middle",
+                textfont={"color": "white", "size": 14},
+                hovertemplate=f"{label}: {pct:.1f}%<extra></extra>",
+            )
+        )
+    fig.update_layout(
+        barmode="stack",
+        height=95,
+        margin={"l": 10, "r": 10, "t": 10, "b": 30},
+        xaxis={"range": [0, 100], "showticklabels": False, "showgrid": False, "zeroline": False},
+        yaxis={"showticklabels": False},
+        legend={"orientation": "h", "yanchor": "bottom", "y": -0.55, "xanchor": "center", "x": 0.5},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
+def build_score_heatmap(mat: np.ndarray, home: str, away: str) -> go.Figure:
+    pct_mat = mat * 100.0
+    text_mat = [[f"{val:.1f}%" for val in row] for row in pct_mat]
+    labels = [str(i) for i in range(mat.shape[0])]
+
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=pct_mat,
+            x=labels,
+            y=labels,
+            text=text_mat,
+            texttemplate="%{text}",
+            textfont={"size": 12},
+            colorscale="Greens",
+            showscale=True,
+            colorbar={"title": "%"},
+            hovertemplate=f"{home} %{{y}} - %{{x}} {away}: %{{z:.2f}}%<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title={"text": f"Matriks Probabilitas Skor 0–5 ({home} vs {away})", "x": 0.0},
+        xaxis_title=f"Gol {away} (Away)",
+        yaxis_title=f"Gol {home} (Home)",
+        yaxis={"autorange": "reversed"},
+        height=390,
+        margin={"l": 50, "r": 20, "t": 50, "b": 50},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
+def build_timing_chart(home: str, away: str, timing_home: dict[str, float], timing_away: dict[str, float]) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name=home,
+            x=TIME_BINS,
+            y=[timing_home.get(b, 0.0) * 100.0 for b in TIME_BINS],
+            marker_color="#10B981",
+            text=[f"{timing_home.get(b, 0.0) * 100.0:.1f}%" for b in TIME_BINS],
+            textposition="outside",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name=away,
+            x=TIME_BINS,
+            y=[timing_away.get(b, 0.0) * 100.0 for b in TIME_BINS],
+            marker_color="#3B82F6",
+            text=[f"{timing_away.get(b, 0.0) * 100.0:.1f}%" for b in TIME_BINS],
+            textposition="outside",
+        )
+    )
+    fig.update_layout(
+        barmode="group",
+        title="Distribusi Probabilitas Interval Menit Gol (%)",
+        xaxis_title="Interval Menit",
+        yaxis_title="Probabilitas (%)",
+        height=340,
+        margin={"l": 40, "r": 20, "t": 50, "b": 40},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Main App Layout
+# ---------------------------------------------------------------------------
+def main() -> None:
+    models = load_models()
+    tables = load_tables()
+    metrics = load_metrics_summary()
+
+    st.title("⚽ Football ML Predictor")
+    st.caption(f"Multi-Stage Pipeline (Stats → Dixon-Coles → Players → Goal Timing) · Artifacts: `{ARTIFACT_ROOT}`")
+
+    if "stage1" not in models or "stage2" not in models or "match_features" not in tables:
+        st.error(
+            "Model Stage 1/2 atau `match_features.parquet` belum ditemukan di folder artifacts. "
+            "Jalankan terlebih dahulu pipeline training di Colab atau terminal lokal."
+        )
+        st.code(
+            "python -m src.data_loader --source epl_current\n"
+            "python -m src.features\n"
+            "python -m src.train_stats --backend lightgbm\n"
+            "python -m src.train_score --model-type dixon_coles",
+            language="bash",
+        )
+        return
+
+    match_feats = tables["match_features"]
+    available_teams = sorted(set(match_feats["home_team"]).union(set(match_feats["away_team"])))
+    available_leagues = sorted(match_feats["league"].dropna().unique().tolist()) if "league" in match_feats.columns else []
+    latest_date = pd.to_datetime(match_feats["date"]).max()
+
+    # --- Sidebar ---
+    with st.sidebar:
+        st.header("Pengaturan Prediksi")
+        st.caption(
+            f"Data terbaru: **{latest_date.strftime('%Y-%m-%d')}** · "
+            f"{len(match_feats)} laga · {len(available_leagues)} liga"
+        )
+
+        league_options = ["Semua Kompetisi", "UEFA Champions League"] + available_leagues
+        selected_league = st.selectbox("Filter Kompetisi / Liga", league_options, index=0)
+
+        if selected_league in ("Semua Kompetisi", "UEFA Champions League") or "league" not in match_feats.columns:
+            league_teams = available_teams
+        else:
+            sub_mf = match_feats[match_feats["league"] == selected_league]
+            league_teams = sorted(set(sub_mf["home_team"]).union(set(sub_mf["away_team"])))
+
+        mode = st.radio(
+            "Sumber Pertandingan",
+            ["Jadwal Live (UCL + Liga Eropa)", "Pilih Tim Manual"],
+            index=0,
+        )
+
+        selected_home: str | None = None
+        selected_away: str | None = None
+        fixture_subtitle = ""
+
+        if mode == "Jadwal Live (UCL + Liga Eropa)":
+            days_ahead = st.slider("Rentang hari ke depan", min_value=3, max_value=21, value=10)
+            api_key_input = st.text_input(
+                "football-data.org API Key (opsional jika sudah di .env)",
+                type="password",
+                placeholder="Kosongkan jika sudah diset di .env / env",
+            )
+            if st.button("🔄 Refresh Jadwal (UCL + Liga Eropa)", use_container_width=True):
+                try:
+                    # Resolve API key from sidebar input -> Streamlit Secrets -> env/.env
+                    secret_key = ""
+                    try:
+                        secret_key = str(st.secrets.get("FOOTBALL_DATA_API_KEY", "")).strip()
+                    except Exception:
+                        secret_key = ""
+                    resolved_key = api_key_input.strip() or secret_key or None
+
+                    # Fetch only selected competition if filtered, else all 9 free competitions (<=10 req/min)
+                    name_to_code = {v["name"]: k for k, v in LIVE_COMPETITIONS.items()}
+                    target_comps = [name_to_code[selected_league]] if selected_league in name_to_code else LIVE_COMPETITION_CODES
+                    fresh = fetch_upcoming_fixtures(
+                        competitions=target_comps,
+                        days_ahead=days_ahead,
+                        api_key=resolved_key,
+                        known_teams=available_teams,
+                    )
+                    if not fresh.empty:
+                        UPCOMING_FIXTURES_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        fresh.to_parquet(UPCOMING_FIXTURES_PATH, index=False)
+                        load_tables.clear()
+                        tables = load_tables()
+                        st.success(f"{len(fresh)} jadwal pertandingan berhasil dimuat!")
+                    else:
+                        st.info("Tidak ada jadwal pada rentang hari tersebut.")
+                except Exception as exc:
+                    st.warning(f"Gagal memuat jadwal live: {exc}")
+
+            fixtures_df = tables.get("upcoming_fixtures", pd.DataFrame())
+            if not fixtures_df.empty:
+                if selected_league != "Semua Kompetisi" and "league" in fixtures_df.columns:
+                    fixtures_df = fixtures_df[fixtures_df["league"] == selected_league]
+
+                valid_fixtures = fixtures_df[
+                    fixtures_df["home_team"].isin(available_teams) & fixtures_df["away_team"].isin(available_teams)
+                ].reset_index(drop=True)
+
+                if not valid_fixtures.empty:
+                    labels = [
+                        f"[{r.get('league', 'PL')}] {pd.to_datetime(r['utc_date']).strftime('%d %b %H:%M')} — {r['home_team']} vs {r['away_team']}"
+                        for _, r in valid_fixtures.iterrows()
+                    ]
+                    pick_idx = st.selectbox("Pilih Laga", range(len(labels)), format_func=lambda i: labels[i])
+                    chosen = valid_fixtures.iloc[pick_idx]
+                    selected_home = str(chosen["home_team"])
+                    selected_away = str(chosen["away_team"])
+                    lg_label = chosen.get("league", "")
+                    fixture_subtitle = f"{lg_label} · Matchday {chosen.get('matchday', '-')} · {pd.to_datetime(chosen['utc_date']).strftime('%d %b %Y, %H:%M UTC')}"
+                else:
+                    st.info("Belum ada laga cocok untuk filter ini (atau klub UCL belum ada di 8 liga). Klik Refresh atau Pilih Tim Manual.")
+            else:
+                st.info("Klik **Refresh Jadwal** di atas, atau gunakan **Pilih Tim Manual**.")
+
+        if selected_home is None or selected_away is None:
+            default_home = league_teams.index("Arsenal") if "Arsenal" in league_teams else 0
+            selected_home = st.selectbox("Home Team", league_teams, index=default_home)
+            away_choices = [t for t in league_teams if t != selected_home]
+            away_idx = away_choices.index("Chelsea") if "Chelsea" in away_choices else 0
+            selected_away = st.selectbox("Away Team", away_choices, index=away_idx)
+            fixture_subtitle = f"Simulasi Head-to-Head ({selected_league})"
+
+        st.divider()
+        with st.expander("Update Data & Retrain (8 Liga Eropa + UCL)"):
+            st.code(
+                "python -m src.data_loader --source europe_current\n"
+                "python -m src.features\n"
+                "python -m src.train_stats --backend lightgbm\n"
+                "python -m src.train_score --model-type dixon_coles",
+                language="bash",
+            )
+
+    # --- Compute Prediction ---
+    pred = run_full_prediction(selected_home, selected_away, models, tables)
+    sc = pred["score"]
+    stt = pred["stats"]
+
+    # --- Header Matchup Card ---
+    with st.container(border=True):
+        st.subheader(f"{selected_home}  vs  {selected_away}")
+        st.caption(fixture_subtitle)
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric(f"{selected_home} Menang", f"{sc['p_home'] * 100:.1f}%")
+        c2.metric("Seri (Draw)", f"{sc['p_draw'] * 100:.1f}%")
+        c3.metric(f"{selected_away} Menang", f"{sc['p_away'] * 100:.1f}%")
+        top_score = sc["top_scores"][0]
+        c4.metric("Skor Paling Mungkin", top_score["Skor"], f"{top_score['Probabilitas'] * 100:.1f}%")
+
+        st.plotly_chart(
+            build_wdl_bar(selected_home, selected_away, sc["p_home"], sc["p_draw"], sc["p_away"]),
+            use_container_width=True,
+        )
+
+    # --- Stage 1 Stats & Stage 2 Score Matrix ---
+    left_col, right_col = st.columns([1.35, 1.0])
+
+    with left_col:
+        with st.container(border=True):
+            st.plotly_chart(
+                build_score_heatmap(sc["matrix"], selected_home, selected_away),
+                use_container_width=True,
+            )
+
+    with right_col:
+        with st.container(border=True):
+            st.markdown("#### Prediksi Statistik Tim (Stage 1)")
+            stats_df = pd.DataFrame(
+                [
+                    {"Statistik": "Expected Goals (xG)", selected_home: round(stt["xg_home"], 2), selected_away: round(stt["xg_away"], 2)},
+                    {"Statistik": "Calibrated λ (Stage 2)", selected_home: round(sc["lambda_home"], 2), selected_away: round(sc["lambda_away"], 2)},
+                    {"Statistik": "Total Shots", selected_home: round(stt["shots_home"], 1), selected_away: round(stt["shots_away"], 1)},
+                    {"Statistik": "Shots on Target", selected_home: round(stt["sot_home"], 1), selected_away: round(stt["sot_away"], 1)},
+                    {"Statistik": "Possession (%)", selected_home: round(stt["poss_home"], 1), selected_away: round(stt["poss_away"], 1)},
+                ]
+            )
+            st.dataframe(stats_df, use_container_width=True, hide_index=True)
+
+            m1, m2 = st.columns(2)
+            m1.metric("Over 2.5 Gol", f"{sc['p_over_25'] * 100:.1f}%")
+            m2.metric("BTTS (Kedua Tim Cetak)", f"{sc['p_btts'] * 100:.1f}%")
+
+            st.markdown("#### Top 5 Skor Paling Mungkin")
+            top_df = pd.DataFrame(sc["top_scores"][:5])
+            top_df["Probabilitas (%)"] = (top_df["Probabilitas"] * 100.0).round(2)
+            st.dataframe(
+                top_df[["Skor", "Probabilitas (%)"]],
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Probabilitas (%)": st.column_config.ProgressColumn(
+                        "Probabilitas (%)",
+                        format="%.1f%%",
+                        min_value=0.0,
+                        max_value=30.0,
+                    )
+                },
+            )
+
+    # --- Tabs: Stage 3 Players, Stage 4 Timing, Model Metrics ---
+    tab_players, tab_timing, tab_metrics = st.tabs(
+        ["🎯 Anytime Goalscorers (Stage 3)", "⏱️ Goal Timing 6 Interval (Stage 4)", "📊 Metrik Model"]
+    )
+
+    with tab_players:
+        home_scorers = pred["scorers"]["home"]
+        away_scorers = pred["scorers"]["away"]
+        if not home_scorers and not away_scorers:
+            st.info(
+                "Data pemain untuk tim ini belum tersedia di `player_features.parquet` "
+                "(CSV `football-data.co.uk` hanya memuat statistik level tim). "
+                "Stage 3 aktif otomatis saat data pemain tersedia."
+            )
+        else:
+            p1, p2 = st.columns(2)
+            for col_box, team_label, rows in ((p1, selected_home, home_scorers), (p2, selected_away, away_scorers)):
+                with col_box:
+                    st.markdown(f"**{team_label} — Top 5 Anytime Goalscorer**")
+                    if rows:
+                        p_df = pd.DataFrame(rows).rename(
+                            columns={
+                                "player": "Pemain",
+                                "lambda_player": "λ Gol",
+                                "p_anytime_goalscorer": "Peluang Gol (%)",
+                            }
+                        )
+                        p_df["Peluang Gol (%)"] = (p_df["Peluang Gol (%)"] * 100.0).round(2)
+                        st.dataframe(
+                            p_df,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Peluang Gol (%)": st.column_config.ProgressColumn(
+                                    "Peluang Gol (%)",
+                                    format="%.1f%%",
+                                    min_value=0.0,
+                                    max_value=100.0,
+                                )
+                            },
+                        )
+                    else:
+                        st.caption("Tidak ada data pemain untuk tim ini.")
+
+    with tab_timing:
+        if pred["timing"]["home"] and pred["timing"]["away"]:
+            st.plotly_chart(
+                build_timing_chart(selected_home, selected_away, pred["timing"]["home"], pred["timing"]["away"]),
+                use_container_width=True,
+            )
+        else:
+            st.info("Model Stage 4 (`stage4_timing_model.joblib`) atau `timing_features.parquet` belum tersedia.")
+
+    with tab_metrics:
+        if not metrics:
+            st.info("Jalankan `python -m src.evaluate` untuk menghasilkan `metrics_summary.json`.")
+        else:
+            rows = []
+            for stage_name, payload in metrics.items():
+                test_m = payload.get("test", {})
+                if not test_m:
+                    continue
+                row = {"Stage": stage_name}
+                for k in ("macro_mae", "xg_home_mae", "xg_away_mae", "rps", "log_loss", "brier_score", "accuracy"):
+                    if k in test_m:
+                        row[k] = test_m[k]
+                if isinstance(test_m.get("calibration"), dict):
+                    row["ece"] = test_m["calibration"].get("ece")
+                rows.append(row)
+            if rows:
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+if __name__ == "__main__":
+    main()
