@@ -167,9 +167,11 @@ def predict_match(home_team: str, away_team: str, top_k_scores: int = 5, top_k_p
     X_match = _build_fixture_feature_row(match_feats, home_team, away_team, stage1_model.feature_cols)
     s1_pred = stage1_model.predict(X_match).iloc[0]
 
+    s2_in_h = float(s1_pred.get("pred_expected_goals_home", s1_pred["pred_xg_home"]))
+    s2_in_a = float(s1_pred.get("pred_expected_goals_away", s1_pred["pred_xg_away"]))
     lam_h_arr, lam_a_arr = stage2_model.calibrate_lambdas(
-        np.array([s1_pred["pred_xg_home"]]),
-        np.array([s1_pred["pred_xg_away"]]),
+        np.array([s2_in_h]),
+        np.array([s2_in_a]),
     )
     lam_h, lam_a = float(lam_h_arr[0]), float(lam_a_arr[0])
     mat = stage2_model.predict_score_matrix(lam_h, lam_a)

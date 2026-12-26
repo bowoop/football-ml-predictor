@@ -181,9 +181,11 @@ class ScoreDistributionModel:
 
     def predict_batch(self, df: pd.DataFrame) -> pd.DataFrame:
         """Predict calibrated lambdas, W/D/L probabilities, and top exact scoreline (0-5)."""
+        home_col = "pred_expected_goals_home" if "pred_expected_goals_home" in df.columns else "pred_xg_home"
+        away_col = "pred_expected_goals_away" if "pred_expected_goals_away" in df.columns else "pred_xg_away"
         lam_h_arr, lam_a_arr = self.calibrate_lambdas(
-            df["pred_xg_home"].to_numpy(dtype=float),
-            df["pred_xg_away"].to_numpy(dtype=float),
+            df[home_col].to_numpy(dtype=float),
+            df[away_col].to_numpy(dtype=float),
         )
 
         rows: list[dict[str, Any]] = []
@@ -226,10 +228,12 @@ def train_stage2_score(model_type: str = "dixon_coles") -> dict[str, Any]:
         fit_df = df[df["split"].isin(["train", "val"])]
     test_df = df[df["split"] == "test"]
 
+    home_col = "pred_expected_goals_home" if "pred_expected_goals_home" in fit_df.columns else "pred_xg_home"
+    away_col = "pred_expected_goals_away" if "pred_expected_goals_away" in fit_df.columns else "pred_xg_away"
     model = ScoreDistributionModel(model_type=model_type, max_goals=MAX_GOALS_GRID)
     model.fit(
-        fit_df["pred_xg_home"].to_numpy(),
-        fit_df["pred_xg_away"].to_numpy(),
+        fit_df[home_col].to_numpy(),
+        fit_df[away_col].to_numpy(),
         fit_df["goals_home"].to_numpy(),
         fit_df["goals_away"].to_numpy(),
     )

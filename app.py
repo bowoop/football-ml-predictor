@@ -156,9 +156,11 @@ def run_full_prediction(
     X_match = _build_fixture_feature_row(match_feats, home_team, away_team, s1_model.feature_cols)
     s1_pred = s1_model.predict(X_match).iloc[0]
 
+    s2_in_home = float(s1_pred.get("pred_expected_goals_home", s1_pred["pred_xg_home"]))
+    s2_in_away = float(s1_pred.get("pred_expected_goals_away", s1_pred["pred_xg_away"]))
     lam_h_arr, lam_a_arr = s2_model.calibrate_lambdas(
-        np.array([s1_pred["pred_xg_home"]]),
-        np.array([s1_pred["pred_xg_away"]]),
+        np.array([s2_in_home]),
+        np.array([s2_in_away]),
     )
     base_lam_h, base_lam_a = float(lam_h_arr[0]), float(lam_a_arr[0])
     lam_h = float(np.clip(base_lam_h * home_lambda_mult, 0.08, 6.0))

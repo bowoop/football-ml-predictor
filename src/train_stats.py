@@ -34,8 +34,16 @@ from src.evaluate import evaluate_regression
 from src.features import chronological_split, get_match_feature_columns
 
 
+STAGE1_GOAL_TARGETS: list[str] = ["goals_home", "goals_away"]
+
+
 class MultiOutputStatsModel:
-    """Per-target LightGBM or CatBoost wrapper with football domain post-processing."""
+    """Per-target LightGBM, CatBoost, or Ridge wrapper with football domain post-processing.
+
+    Trains Poisson-objective regressors directly on actual ``goals_home`` / ``goals_away``
+    alongside match stats targets so high-scoring clinical teams (e.g. Barcelona, Bayern)
+    are not artificially compressed by shot-only xG proxies.
+    """
 
     def __init__(
         self,
@@ -44,14 +52,15 @@ class MultiOutputStatsModel:
         seed: int = RANDOM_SEED,
         n_estimators: int = 300,
     ) -> None:
-        self.targets = list(targets)
+        self.targets = list(dict.fromkeys([*targets, *STAGE1_GOAL_TARGETS]))
         self.backend = backend
         self.seed = seed
         self.n_estimators = n_estimators
         self.feature_cols: list[str] = []
         self.estimators: dict[str, Any] = {}
 
-    def _build_estimator(self, n_train: int = 0) -> Any:
+    def _build_estimator(self, n_train: int = 0, target: str = "") -> Any:
+        is_goal_target = target in STAGE1_GOAL_TARGETS
         if self.backend == "ridge":
             from sklearn.linear_model import RidgeCV
             from sklearn.pipeline import make_pipeline
@@ -62,6 +71,7 @@ class MultiOutputStatsModel:
             from catboost import CatBoostRegressor
 
             return CatBoostRegressor(
+                loss_function="Poisson" if is_goal_target else "RMSE",
                 iterations=self.n_estimators,
                 learning_rate=0.03,
                 depth=5 if n_train >= 2000 else 4,
@@ -75,6 +85,7 @@ class MultiOutputStatsModel:
         # are not over-compressed toward the league average (~1.5 vs 1.2).
         is_large = n_train >= 2000
         return LGBMRegressor(
+            objective="poisson" if is_goal_target else "regression",
             n_estimators=self.n_estimators,
             learning_rate=0.03,
             num_leaves=15 if is_large else 7,
@@ -102,7 +113,7 @@ class MultiOutputStatsModel:
 
         for target in self.targets:
             y_train = train_df[target].astype(float)
-            est = self._build_estimator(n_train=n_train)
+            est = self._build_estimator(n_train=n_train, target=target)
             if has_val and self.backend == "catboost":
                 est.fit(
                     X_train,
@@ -134,8 +145,15 @@ class MultiOutputStatsModel:
 
         # Enforce physical football constraints
         for side in ("home", "away"):
+            if f"pred_goals_{side}" in preds:
+                preds[f"pred_goals_{side}"] = preds[f"pred_goals_{side}"].clip(lower=0.05)
             if f"pred_xg_{side}" in preds:
                 preds[f"pred_xg_{side}"] = preds[f"pred_xg_{side}"].clip(lower=0.05)
+            if f"pred_goals_{side}" in preds and f"pred_xg_{side}" in preds:
+                # Blend actual Poisson goal rate (70%) + shot-based xG (30%) for Stage 2 input
+                preds[f"pred_expected_goals_{side}"] = (
+                    0.70 * preds[f"pred_goals_{side}"] + 0.30 * preds[f"pred_xg_{side}"]
+                ).clip(lower=0.05)
             if f"pred_shots_{side}" in preds:
                 preds[f"pred_shots_{side}"] = preds[f"pred_shots_{side}"].clip(lower=0.5)
             if f"pred_shots_on_target_{side}" in preds and f"pred_shots_{side}" in preds:
