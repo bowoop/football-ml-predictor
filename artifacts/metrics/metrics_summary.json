@@ -2,89 +2,89 @@
   "stage1_stats": {
     "stage": "stage1_stats",
     "backend": "lightgbm",
-    "n_features": 63,
+    "n_features": 71,
     "splits": {
       "train": 7133,
       "val": 1461,
       "test": 1447
     },
     "val": {
-      "macro_mae": 2.30246,
-      "macro_rmse": 2.89187,
-      "xg_home_mae": 0.57468,
-      "xg_away_mae": 0.52491,
+      "macro_mae": 2.28816,
+      "macro_rmse": 2.87353,
+      "xg_home_mae": 0.56585,
+      "xg_away_mae": 0.52283,
       "per_target": {
         "xg_home": {
-          "mae": 0.57468,
-          "rmse": 0.72195
+          "mae": 0.56585,
+          "rmse": 0.71322
         },
         "xg_away": {
-          "mae": 0.52491,
-          "rmse": 0.66043
+          "mae": 0.52283,
+          "rmse": 0.65732
         },
         "shots_home": {
-          "mae": 3.7559,
-          "rmse": 4.83797
+          "mae": 3.75443,
+          "rmse": 4.8178
         },
         "shots_away": {
-          "mae": 3.35492,
-          "rmse": 4.25557
+          "mae": 3.34167,
+          "rmse": 4.253
         },
         "shots_on_target_home": {
-          "mae": 1.8109,
-          "rmse": 2.26562
+          "mae": 1.78162,
+          "rmse": 2.24181
         },
         "shots_on_target_away": {
-          "mae": 1.67669,
-          "rmse": 2.09452
+          "mae": 1.67177,
+          "rmse": 2.08635
         },
         "possession_home": {
-          "mae": 3.36085,
-          "rmse": 4.14945
+          "mae": 3.33356,
+          "rmse": 4.10938
         },
         "possession_away": {
-          "mae": 3.36085,
-          "rmse": 4.14945
+          "mae": 3.33356,
+          "rmse": 4.10938
         }
       }
     },
     "test": {
-      "macro_mae": 2.5008,
-      "macro_rmse": 3.16582,
-      "xg_home_mae": 0.59816,
-      "xg_away_mae": 0.5937,
+      "macro_mae": 2.4868,
+      "macro_rmse": 3.14848,
+      "xg_home_mae": 0.59458,
+      "xg_away_mae": 0.59023,
       "per_target": {
         "xg_home": {
-          "mae": 0.59816,
-          "rmse": 0.75506
+          "mae": 0.59458,
+          "rmse": 0.75151
         },
         "xg_away": {
-          "mae": 0.5937,
-          "rmse": 0.75862
+          "mae": 0.59023,
+          "rmse": 0.75531
         },
         "shots_home": {
-          "mae": 4.13485,
-          "rmse": 5.33034
+          "mae": 4.12505,
+          "rmse": 5.31834
         },
         "shots_away": {
-          "mae": 3.86591,
-          "rmse": 5.03287
+          "mae": 3.8512,
+          "rmse": 5.02031
         },
         "shots_on_target_home": {
-          "mae": 1.8704,
-          "rmse": 2.34922
+          "mae": 1.86621,
+          "rmse": 2.33747
         },
         "shots_on_target_away": {
-          "mae": 1.88393,
-          "rmse": 2.38875
+          "mae": 1.86157,
+          "rmse": 2.36754
         },
         "possession_home": {
-          "mae": 3.52974,
-          "rmse": 4.35586
+          "mae": 3.50278,
+          "rmse": 4.3187
         },
         "possession_away": {
-          "mae": 3.52974,
-          "rmse": 4.35586
+          "mae": 3.50278,
+          "rmse": 4.3187
         }
       }
     }
@@ -94,21 +94,21 @@
     "model_type": "dixon_coles",
     "max_goals_grid": 5,
     "params": {
-      "a_home": -0.11296,
-      "b_home": 0.98067,
-      "a_away": -0.11575,
-      "b_away": 0.97574,
-      "rho": -0.03305,
+      "a_home": -0.11421,
+      "b_home": 0.9865,
+      "a_away": -0.11502,
+      "b_away": 0.97685,
+      "rho": -0.0348,
       "lambda3": 0.05
     },
     "val": {
-      "rps": 0.20791,
-      "log_loss": 1.02198,
-      "brier_score": 0.61237,
-      "accuracy": 0.50171,
+      "rps": 0.20461,
+      "log_loss": 1.01203,
+      "brier_score": 0.60513,
+      "accuracy": 0.49829,
       "calibration": {
         "n_bins": 10,
-        "ece": 0.02197,
+        "ece": 0.02071,
         "bin_edges": [
           0.0,
           0.1,
@@ -123,51 +123,51 @@
           1.0
         ],
         "mean_predicted_prob": [
-          0.0905,
-          0.1704,
-          0.2529,
-          0.3505,
-          0.4465,
+          0.0895,
+          0.1676,
+          0.2528,
+          0.3491,
+          0.4445,
           0.5421,
-          0.6374,
-          0.7306,
+          0.6364,
+          0.733,
           null,
           null
         ],
         "empirical_prob": [
           0.0,
-          0.0871,
-          0.2593,
-          0.3197,
-          0.4593,
-          0.5884,
-          0.699,
-          0.9375,
+          0.0983,
+          0.2573,
+          0.325,
+          0.4403,
+          0.606,
+          0.7226,
+          0.8462,
           null,
           null
         ],
         "bin_counts": [
-          3,
-          241,
-          2059,
-          904,
-          712,
-          345,
-          103,
-          16,
+          9,
+          295,
+          2009,
+          877,
+          695,
+          335,
+          137,
+          26,
           0,
           0
         ]
       }
     },
     "test": {
-      "rps": 0.21132,
-      "log_loss": 1.01544,
-      "brier_score": 0.60728,
-      "accuracy": 0.5114,
+      "rps": 0.20737,
+      "log_loss": 1.00399,
+      "brier_score": 0.59907,
+      "accuracy": 0.51555,
       "calibration": {
         "n_bins": 10,
-        "ece": 0.02031,
+        "ece": 0.02736,
         "bin_edges": [
           0.0,
           0.1,
@@ -182,308 +182,109 @@
           1.0
         ],
         "mean_predicted_prob": [
-          0.0857,
-          0.1701,
-          0.2491,
-          0.3513,
-          0.4472,
-          0.541,
-          0.64,
-          0.7263,
+          0.0887,
+          0.1668,
+          0.2497,
+          0.3492,
+          0.4465,
+          0.5411,
+          0.6402,
+          0.7248,
           null,
           null
         ],
         "empirical_prob": [
           0.0,
-          0.1325,
-          0.2425,
-          0.3269,
-          0.4732,
-          0.5859,
-          0.7257,
-          0.7143,
+          0.1186,
+          0.2395,
+          0.3203,
+          0.4811,
+          0.5875,
+          0.7619,
+          0.8286,
           null,
           null
         ],
         "bin_counts": [
-          3,
-          234,
-          2037,
-          875,
-          710,
-          355,
-          113,
-          14,
+          7,
+          295,
+          1983,
+          843,
+          715,
+          337,
+          126,
+          35,
           0,
           0
+        ]
+      }
+    },
+    "market_benchmark_test": {
+      "rps": 0.2029,
+      "log_loss": 0.98867,
+      "brier_score": 0.58926,
+      "accuracy": 0.51762,
+      "calibration": {
+        "n_bins": 10,
+        "ece": 0.00768,
+        "bin_edges": [
+          0.0,
+          0.1,
+          0.2,
+          0.3,
+          0.4,
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "mean_predicted_prob": [
+          0.0756,
+          0.1582,
+          0.2535,
+          0.3473,
+          0.4457,
+          0.5483,
+          0.645,
+          0.7465,
+          0.8328,
+          0.9137
+        ],
+        "empirical_prob": [
+          0.056,
+          0.1583,
+          0.2586,
+          0.3476,
+          0.4509,
+          0.506,
+          0.66,
+          0.76,
+          0.8372,
+          1.0
+        ],
+        "bin_counts": [
+          125,
+          600,
+          1713,
+          699,
+          499,
+          336,
+          200,
+          125,
+          43,
+          1
         ]
       }
     }
   },
   "stage3_players": {
-    "stage": "stage3_players",
-    "backend": "lightgbm",
-    "n_features": 8,
-    "max_team_lambda_alignment_error": 0.0,
-    "splits": {
-      "train": 3700,
-      "val": 771,
-      "test": 638
-    },
-    "val": {
-      "log_loss": 0.41852,
-      "brier_score": 0.12707,
-      "calibration": {
-        "n_bins": 10,
-        "ece": 0.02738,
-        "bin_edges": [
-          0.0,
-          0.1,
-          0.2,
-          0.3,
-          0.4,
-          0.5,
-          0.6,
-          0.7,
-          0.8,
-          0.9,
-          1.0
-        ],
-        "mean_predicted_prob": [
-          0.0623,
-          0.1445,
-          0.2425,
-          0.3449,
-          0.4361,
-          0.5478,
-          0.6571,
-          0.7156,
-          null,
-          null
-        ],
-        "empirical_prob": [
-          0.0781,
-          0.1593,
-          0.2148,
-          0.2407,
-          0.4737,
-          0.6667,
-          1.0,
-          1.0,
-          null,
-          null
-        ],
-        "bin_counts": [
-          256,
-          295,
-          135,
-          54,
-          19,
-          6,
-          3,
-          3,
-          0,
-          0
-        ]
-      },
-      "goals_mae": 0.27863,
-      "goals_rmse": 0.41599
-    },
-    "test": {
-      "log_loss": 0.4815,
-      "brier_score": 0.14929,
-      "calibration": {
-        "n_bins": 10,
-        "ece": 0.05085,
-        "bin_edges": [
-          0.0,
-          0.1,
-          0.2,
-          0.3,
-          0.4,
-          0.5,
-          0.6,
-          0.7,
-          0.8,
-          0.9,
-          1.0
-        ],
-        "mean_predicted_prob": [
-          0.0622,
-          0.1492,
-          0.2409,
-          0.3435,
-          0.4368,
-          0.5512,
-          0.6136,
-          null,
-          null,
-          null
-        ],
-        "empirical_prob": [
-          0.1495,
-          0.126,
-          0.2742,
-          0.3922,
-          0.2857,
-          0.4286,
-          0.5,
-          null,
-          null,
-          null
-        ],
-        "bin_counts": [
-          194,
-          246,
-          124,
-          51,
-          14,
-          7,
-          2,
-          0,
-          0,
-          0
-        ]
-      },
-      "goals_mae": 0.32192,
-      "goals_rmse": 0.49114
-    }
+    "status": "missing",
+    "expected_path": "/home/runner/work/football-ml-predictor/football-ml-predictor/artifacts/metrics/metrics_players.json"
   },
   "stage4_timing": {
-    "stage": "stage4_timing",
-    "backend": "logreg",
-    "temperature": 2.6617,
-    "classes": [
-      "0-15",
-      "16-30",
-      "31-45+",
-      "46-60",
-      "61-75",
-      "76-90+"
-    ],
-    "n_features": 13,
-    "splits": {
-      "train": 700,
-      "val": 144,
-      "test": 144
-    },
-    "val": {
-      "rps": 0.1892,
-      "log_loss": 1.7869,
-      "brier_score": 0.8318,
-      "accuracy": 0.1875,
-      "calibration": {
-        "n_bins": 10,
-        "ece": 0.00529,
-        "bin_edges": [
-          0.0,
-          0.1,
-          0.2,
-          0.3,
-          0.4,
-          0.5,
-          0.6,
-          0.7,
-          0.8,
-          0.9,
-          1.0
-        ],
-        "mean_predicted_prob": [
-          null,
-          0.1659,
-          0.2054,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null
-        ],
-        "empirical_prob": [
-          null,
-          0.1686,
-          0.0625,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null
-        ],
-        "bin_counts": [
-          0,
-          848,
-          16,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    },
-    "test": {
-      "rps": 0.18794,
-      "log_loss": 1.79824,
-      "brier_score": 0.83537,
-      "accuracy": 0.18056,
-      "calibration": {
-        "n_bins": 10,
-        "ece": 0.00106,
-        "bin_edges": [
-          0.0,
-          0.1,
-          0.2,
-          0.3,
-          0.4,
-          0.5,
-          0.6,
-          0.7,
-          0.8,
-          0.9,
-          1.0
-        ],
-        "mean_predicted_prob": [
-          null,
-          0.1654,
-          0.2053,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null
-        ],
-        "empirical_prob": [
-          null,
-          0.1649,
-          0.2222,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null
-        ],
-        "bin_counts": [
-          0,
-          837,
-          27,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    }
+    "status": "missing",
+    "expected_path": "/home/runner/work/football-ml-predictor/football-ml-predictor/artifacts/metrics/metrics_timing.json"
   }
 }
