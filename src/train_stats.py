@@ -193,6 +193,7 @@ def train_stage1_stats(
     joblib.dump(model, STAGE1_MODEL_PATH)
 
     # Generate predictions across splits so Stage 2 can calibrate on val and test on test
+    market_cols = [c for c in ("market_p_home", "market_p_draw", "market_p_away") if c in df.columns]
     split_frames: list[pd.DataFrame] = []
     for split_name, part in (("train", train_df), ("val", val_df), ("test", test_df)):
         if part.empty:
@@ -200,7 +201,7 @@ def train_stage1_stats(
         p_df = model.predict(part)
         combined = pd.concat(
             [
-                part[["match_id", "date", "season", "home_team", "away_team", "goals_home", "goals_away", *STAGE1_TARGETS]].reset_index(drop=True),
+                part[["match_id", "date", "season", "home_team", "away_team", "goals_home", "goals_away", *STAGE1_TARGETS, *market_cols]].reset_index(drop=True),
                 p_df.reset_index(drop=True),
             ],
             axis=1,

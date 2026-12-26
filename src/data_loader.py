@@ -812,6 +812,33 @@ def _default_epl_season_codes(n_seasons: int = 3) -> list[str]:
     return [f"{y % 100:02d}{(y + 1) % 100:02d}" for y in years]
 
 
+def _extract_devigged_market_probs(raw: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Extract overround-removed (de-vigged) 1X2 implied probabilities from football-data.co.uk CSV."""
+    n = len(raw)
+    p_h = pd.Series(np.nan, index=raw.index, dtype=float)
+    p_d = pd.Series(np.nan, index=raw.index, dtype=float)
+    p_a = pd.Series(np.nan, index=raw.index, dtype=float)
+
+    for h_col, d_col, a_col in (("AvgH", "AvgD", "AvgA"), ("PSH", "PSD", "PSA"), ("B365H", "B365D", "B365A")):
+        if not ({h_col, d_col, a_col} <= set(raw.columns)):
+            continue
+        oh = pd.to_numeric(raw[h_col], errors="coerce")
+        od = pd.to_numeric(raw[d_col], errors="coerce")
+        oa = pd.to_numeric(raw[a_col], errors="coerce")
+        valid = (oh > 1.0) & (od > 1.0) & (oa > 1.0) & p_h.isna()
+        if valid.any():
+            inv_h = 1.0 / oh[valid]
+            inv_d = 1.0 / od[valid]
+            inv_a = 1.0 / oa[valid]
+            overround = inv_h + inv_d + inv_a
+            p_h.loc[valid] = (inv_h / overround).round(5)
+            p_d.loc[valid] = (inv_d / overround).round(5)
+            p_a.loc[valid] = (inv_a / overround).round(5)
+        if not p_h.isna().any() or n == 0:
+            break
+    return p_h, p_d, p_a
+
+
 def load_big5_current_seasons(
     competitions: Sequence[str] = BIG5_CODES,
     season_codes: Sequence[str] | None = None,
@@ -866,6 +893,7 @@ def load_big5_current_seasons(
 
             home_clean = raw["HomeTeam"].astype(str).str.strip()
             away_clean = raw["AwayTeam"].astype(str).str.strip()
+            mkt_h, mkt_d, mkt_a = _extract_devigged_market_probs(raw)
             match_id = (
                 f"{comp_code}_"
                 + raw["date"].dt.strftime("%Y%m%d")
@@ -893,6 +921,9 @@ def load_big5_current_seasons(
                     "shots_on_target_away": sot_a.round(1),
                     "possession_home": poss_h.round(2),
                     "possession_away": poss_a.round(2),
+                    "market_p_home": mkt_h,
+                    "market_p_draw": mkt_d,
+                    "market_p_away": mkt_a,
                 }
             )
             frames.append(df_s)
@@ -909,7 +940,8 @@ def load_big5_current_seasons(
     )
     if sample:
         matches_df = _subsample_chronological(matches_df, sample_frac, date_col="date")
-    return matches_df[MATCH_REQUIRED_COLS]
+    extra_cols = [c for c in ("market_p_home", "market_p_draw", "market_p_away") if c in matches_df.columns]
+    return matches_df[[*MATCH_REQUIRED_COLS, *extra_cols]]
 
 
 def load_epl_current_seasons(

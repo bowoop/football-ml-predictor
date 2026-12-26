@@ -42,6 +42,7 @@ from src.predict import (
 )
 from src.train_score import ScoreDistributionModel  # noqa: F401
 from src.train_stats import MultiOutputStatsModel  # noqa: F401
+from src.weather import fetch_stadium_weather
 
 st.set_page_config(
     page_title="Football ML Predictor",
@@ -87,6 +88,11 @@ def load_metrics_summary() -> dict[str, Any]:
     if METRICS_SUMMARY_PATH.exists():
         return json.loads(METRICS_SUMMARY_PATH.read_text(encoding="utf-8"))
     return {}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_live_weather(home_team: str, kickoff_utc_iso: str | None) -> dict[str, Any] | None:
+    return fetch_stadium_weather(home_team, kickoff_utc_iso)
 
 
 # ---------------------------------------------------------------------------
@@ -378,6 +384,7 @@ def main() -> None:
 
         selected_home: str | None = None
         selected_away: str | None = None
+        selected_kickoff_iso: str | None = None
         fixture_subtitle = ""
 
         if mode == "Jadwal Live (UCL + Liga Eropa)":
@@ -435,6 +442,7 @@ def main() -> None:
                     chosen = valid_fixtures.iloc[pick_idx]
                     selected_home = str(chosen["home_team"])
                     selected_away = str(chosen["away_team"])
+                    selected_kickoff_iso = pd.to_datetime(chosen["utc_date"]).isoformat()
                     lg_label = chosen.get("league", "")
                     fixture_subtitle = f"{lg_label} · Matchday {chosen.get('matchday', '-')} · {pd.to_datetime(chosen['utc_date']).strftime('%d %b %Y, %H:%M UTC')}"
                 else:
@@ -449,6 +457,15 @@ def main() -> None:
             away_idx = away_choices.index("Chelsea") if "Chelsea" in away_choices else 0
             selected_away = st.selectbox("Away Team", away_choices, index=away_idx)
             fixture_subtitle = f"Simulasi Head-to-Head ({selected_league})"
+
+        # Auto-fetch free Open-Meteo stadium weather for home club
+        live_weather = load_live_weather(selected_home, selected_kickoff_iso)
+        weather_options = list(WEATHER_MULTIPLIERS.keys())
+        default_weather_idx = (
+            weather_options.index(live_weather["category"])
+            if live_weather and live_weather.get("category") in weather_options
+            else 0
+        )
 
         st.divider()
         with st.expander("🩺 Kondisi Laga (Cedera, Cuaca, Perjalanan)", expanded=False):
@@ -465,7 +482,12 @@ def main() -> None:
                 max_value=3,
                 value=0,
             )
-            weather_label = st.selectbox("Cuaca Stadion", list(WEATHER_MULTIPLIERS.keys()), index=0)
+            weather_label = st.selectbox(
+                "Cuaca Stadion (otomatis dari Open-Meteo, bisa diubah manual)",
+                weather_options,
+                index=default_weather_idx,
+                key=f"weather_{selected_home}_{selected_kickoff_iso or 'manual'}",
+            )
             away_travel_label = st.selectbox("Kondisi Perjalanan Tim Away", list(AWAY_TRAVEL_MULTIPLIERS.keys()), index=0)
 
         with st.expander("Update Data & Retrain (8 Liga Eropa + UCL)"):
@@ -498,7 +520,14 @@ def main() -> None:
     # --- Header Matchup Card ---
     with st.container(border=True):
         st.subheader(f"{selected_home}  vs  {selected_away}")
-        st.caption(fixture_subtitle)
+        if live_weather:
+            weather_note = (
+                f" · 🌤️ {live_weather['city']}: {live_weather['temp_c']}°C, "
+                f"Hujan {live_weather['precip_mm']} mm/j, Angin {live_weather['wind_kmh']} km/j"
+            )
+        else:
+            weather_note = ""
+        st.caption(f"{fixture_subtitle}{weather_note}")
         if is_adjusted:
             st.info(
                 f"Penyesuaian kondisi laga aktif · "
@@ -632,6 +661,15 @@ def main() -> None:
                 if isinstance(test_m.get("calibration"), dict):
                     row["ece"] = test_m["calibration"].get("ece")
                 rows.append(row)
+                if stage_name == "stage2_score" and isinstance(payload.get("market_benchmark_test"), dict) and payload["market_benchmark_test"]:
+                    mkt = payload["market_benchmark_test"]
+                    mkt_row = {"Stage": "market_odds_benchmark"}
+                    for k in ("rps", "log_loss", "brier_score", "accuracy"):
+                        if k in mkt:
+                            mkt_row[k] = mkt[k]
+                    if isinstance(mkt.get("calibration"), dict):
+                        mkt_row["ece"] = mkt["calibration"].get("ece")
+                    rows.append(mkt_row)
             if rows:
                 st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 

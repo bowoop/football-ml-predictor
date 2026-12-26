@@ -236,9 +236,10 @@ def train_stage2_score(model_type: str = "dixon_coles") -> dict[str, Any]:
     joblib.dump(model, STAGE2_MODEL_PATH)
 
     pred_block = model.predict_batch(df)
+    market_cols = [c for c in ("market_p_home", "market_p_draw", "market_p_away") if c in df.columns]
     full_preds = pd.concat(
         [
-            df[["match_id", "date", "season", "home_team", "away_team", "goals_home", "goals_away", "split"]].reset_index(drop=True),
+            df[["match_id", "date", "season", "home_team", "away_team", "goals_home", "goals_away", "split", *market_cols]].reset_index(drop=True),
             pred_block.reset_index(drop=True),
         ],
         axis=1,
@@ -255,6 +256,14 @@ def train_stage2_score(model_type: str = "dixon_coles") -> dict[str, Any]:
         y_prob = part[["p_home", "p_draw", "p_away"]].to_numpy(dtype=float)
         return evaluate_multiclass(y_true, y_prob)
 
+    market_benchmark: dict[str, Any] = {}
+    if len(market_cols) == 3 and not test_part.empty:
+        valid_mkt = test_part.dropna(subset=market_cols)
+        if not valid_mkt.empty:
+            y_true_m = _match_outcome_label(valid_mkt["goals_home"].to_numpy(), valid_mkt["goals_away"].to_numpy())
+            y_prob_m = valid_mkt[market_cols].to_numpy(dtype=float)
+            market_benchmark = evaluate_multiclass(y_true_m, y_prob_m)
+
     metrics = {
         "stage": "stage2_score",
         "model_type": model_type,
@@ -269,6 +278,7 @@ def train_stage2_score(model_type: str = "dixon_coles") -> dict[str, Any]:
         },
         "val": _eval_part(val_part),
         "test": _eval_part(test_part),
+        "market_benchmark_test": market_benchmark,
     }
     save_json(metrics, METRICS_SCORE_PATH)
 

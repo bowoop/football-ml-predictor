@@ -112,6 +112,7 @@ def _to_team_long(matches_df: pd.DataFrame) -> pd.DataFrame:
             "possession": matches_df["possession_home"],
             "goals": matches_df["goals_home"],
             "goals_conceded": matches_df["goals_away"],
+            "market_win_prob": matches_df["market_p_home"] if "market_p_home" in matches_df.columns else np.nan,
         }
     )
     away = pd.DataFrame(
@@ -131,6 +132,7 @@ def _to_team_long(matches_df: pd.DataFrame) -> pd.DataFrame:
             "possession": matches_df["possession_away"],
             "goals": matches_df["goals_away"],
             "goals_conceded": matches_df["goals_home"],
+            "market_win_prob": matches_df["market_p_away"] if "market_p_away" in matches_df.columns else np.nan,
         }
     )
     return pd.concat([home, away], ignore_index=True).sort_values(["team", "date", "match_id"]).reset_index(drop=True)
@@ -221,6 +223,8 @@ def build_match_features(
         "goals",
         "goals_conceded",
     ]
+    if long_df["market_win_prob"].notna().any():
+        stat_cols.append("market_win_prob")
 
     engineered_cols: list[str] = ["rest_days"]
     for col in stat_cols:
@@ -254,6 +258,8 @@ def build_match_features(
         if col.startswith(("home_roll_", "away_roll_")):
             if "possession" in col:
                 default_val = 50.0
+            elif "market_win_prob" in col:
+                default_val = 0.36
             elif "shots_on_target" in col:
                 default_val = 4.0
             elif "shots" in col:
