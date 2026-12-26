@@ -1,0 +1,63 @@
+name: Weekly Football ML Auto-Retrain
+
+on:
+  schedule:
+    # Monday & Friday at 06:00 UTC (13:00 WIB) after weekend & midweek fixtures
+    - cron: "0 6 * * 1,5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -q -r requirements.txt
+
+      - name: Fetch latest 8 European leagues & retrain Stage 1-2
+        run: |
+          python -m src.data_loader --source europe_current
+          python -m src.features
+          python -m src.train_stats --backend lightgbm
+          python -m src.train_score --model-type dixon_coles
+          python -m src.evaluate
+
+      - name: Refresh upcoming live fixtures (if API key secret is set)
+        env:
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+        run: |
+          if [ -n "$FOOTBALL_DATA_API_KEY" ]; then
+            python -m src.fixtures --days 10
+          else
+            echo "FOOTBALL_DATA_API_KEY secret not set; skipping fixture snapshot."
+          fi
+
+      - name: Commit & push updated artifacts
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add \
+            artifacts/data/match_features.parquet \
+            artifacts/models/stage1_stats_model.joblib \
+            artifacts/models/stage2_score_model.joblib \
+            artifacts/metrics/metrics_summary.json
+          if [ -f artifacts/data/upcoming_fixtures.parquet ]; then
+            git add artifacts/data/upcoming_fixtures.parquet
+          fi
+          if git diff --cached --quiet; then
+            echo "No artifact changes to commit."
+          else
+            git commit -m "chore: weekly auto-retrain European leagues $(date -u +'%Y-%m-%d')"
+            git push
+          fi

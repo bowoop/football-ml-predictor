@@ -90,6 +90,49 @@ def load_metrics_summary() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Match Context Multipliers (Human-in-the-Loop: Injuries, Weather, Travel)
+# ---------------------------------------------------------------------------
+WEATHER_MULTIPLIERS: dict[str, float] = {
+    "Normal / Cerah": 1.00,
+    "Hujan Ringan (-5% gol)": 0.95,
+    "Hujan Deras / Angin Kencang (-12% gol)": 0.88,
+    "Salju / Lapangan Berat (-16% gol)": 0.84,
+}
+
+AWAY_TRAVEL_MULTIPLIERS: dict[str, tuple[float, float]] = {
+    # (home_mult, away_mult)
+    "Normal": (1.00, 1.00),
+    "Jadwal Padat / Perjalanan Jauh": (1.04, 0.94),
+    "Insiden Perjalanan / Krisis Internal": (1.07, 0.88),
+}
+
+
+def compute_context_multipliers(
+    home_missing_key: int = 0,
+    away_missing_key: int = 0,
+    weather_label: str = "Normal / Cerah",
+    away_travel_label: str = "Normal",
+) -> tuple[float, float, bool]:
+    """Compute transparent (home_lambda_mult, away_lambda_mult, is_adjusted)."""
+    weather_m = WEATHER_MULTIPLIERS.get(weather_label, 1.0)
+    travel_h, travel_a = AWAY_TRAVEL_MULTIPLIERS.get(away_travel_label, (1.0, 1.0))
+
+    # Each missing key player reduces own attack (-7%) and slightly boosts opponent (+4%)
+    inj_h = max(0.75, 1.0 - 0.07 * home_missing_key) * (1.0 + 0.04 * away_missing_key)
+    inj_a = max(0.75, 1.0 - 0.07 * away_missing_key) * (1.0 + 0.04 * home_missing_key)
+
+    mult_h = float(np.clip(weather_m * travel_h * inj_h, 0.55, 1.35))
+    mult_a = float(np.clip(weather_m * travel_a * inj_a, 0.55, 1.35))
+    is_adjusted = (
+        home_missing_key > 0
+        or away_missing_key > 0
+        or weather_label != "Normal / Cerah"
+        or away_travel_label != "Normal"
+    )
+    return mult_h, mult_a, is_adjusted
+
+
+# ---------------------------------------------------------------------------
 # Prediction Engine (Reusing Loaded Cached Models)
 # ---------------------------------------------------------------------------
 def run_full_prediction(
@@ -97,6 +140,8 @@ def run_full_prediction(
     away_team: str,
     models: dict[str, Any],
     tables: dict[str, pd.DataFrame],
+    home_lambda_mult: float = 1.0,
+    away_lambda_mult: float = 1.0,
 ) -> dict[str, Any]:
     match_feats = tables["match_features"]
     s1_model = models["stage1"]
@@ -109,7 +154,9 @@ def run_full_prediction(
         np.array([s1_pred["pred_xg_home"]]),
         np.array([s1_pred["pred_xg_away"]]),
     )
-    lam_h, lam_a = float(lam_h_arr[0]), float(lam_a_arr[0])
+    base_lam_h, base_lam_a = float(lam_h_arr[0]), float(lam_a_arr[0])
+    lam_h = float(np.clip(base_lam_h * home_lambda_mult, 0.08, 6.0))
+    lam_a = float(np.clip(base_lam_a * away_lambda_mult, 0.08, 6.0))
     mat = s2_model.predict_score_matrix(lam_h, lam_a)
 
     p_home = float(np.tril(mat, k=-1).sum())
@@ -141,6 +188,8 @@ def run_full_prediction(
             "poss_away": float(s1_pred["pred_possession_away"]),
         },
         "score": {
+            "base_lambda_home": base_lam_h,
+            "base_lambda_away": base_lam_a,
             "lambda_home": lam_h,
             "lambda_away": lam_a,
             "p_home": p_home,
@@ -402,6 +451,23 @@ def main() -> None:
             fixture_subtitle = f"Simulasi Head-to-Head ({selected_league})"
 
         st.divider()
+        with st.expander("🩺 Kondisi Laga (Cedera, Cuaca, Perjalanan)", expanded=False):
+            st.caption("Sesuaikan baseline ML jika ada berita cedera pemain kunci, cuaca ekstrem, atau kendala tim away.")
+            home_missing_key = st.slider(
+                f"Pemain kunci absen ({selected_home})",
+                min_value=0,
+                max_value=3,
+                value=0,
+            )
+            away_missing_key = st.slider(
+                f"Pemain kunci absen ({selected_away})",
+                min_value=0,
+                max_value=3,
+                value=0,
+            )
+            weather_label = st.selectbox("Cuaca Stadion", list(WEATHER_MULTIPLIERS.keys()), index=0)
+            away_travel_label = st.selectbox("Kondisi Perjalanan Tim Away", list(AWAY_TRAVEL_MULTIPLIERS.keys()), index=0)
+
         with st.expander("Update Data & Retrain (8 Liga Eropa + UCL)"):
             st.code(
                 "python -m src.data_loader --source europe_current\n"
@@ -412,7 +478,20 @@ def main() -> None:
             )
 
     # --- Compute Prediction ---
-    pred = run_full_prediction(selected_home, selected_away, models, tables)
+    mult_h, mult_a, is_adjusted = compute_context_multipliers(
+        home_missing_key=home_missing_key,
+        away_missing_key=away_missing_key,
+        weather_label=weather_label,
+        away_travel_label=away_travel_label,
+    )
+    pred = run_full_prediction(
+        selected_home,
+        selected_away,
+        models,
+        tables,
+        home_lambda_mult=mult_h,
+        away_lambda_mult=mult_a,
+    )
     sc = pred["score"]
     stt = pred["stats"]
 
@@ -420,6 +499,12 @@ def main() -> None:
     with st.container(border=True):
         st.subheader(f"{selected_home}  vs  {selected_away}")
         st.caption(fixture_subtitle)
+        if is_adjusted:
+            st.info(
+                f"Penyesuaian kondisi laga aktif · "
+                f"λ {selected_home}: {sc['base_lambda_home']:.2f} → **{sc['lambda_home']:.2f}** | "
+                f"λ {selected_away}: {sc['base_lambda_away']:.2f} → **{sc['lambda_away']:.2f}**"
+            )
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric(f"{selected_home} Menang", f"{sc['p_home'] * 100:.1f}%")
