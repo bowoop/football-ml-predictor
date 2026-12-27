@@ -40,6 +40,13 @@ from src.predict import (
     _predict_goal_timing,
     _predict_team_scorers,
 )
+from src.scorers import (
+    competition_code_from_league_name,
+    fetch_competition_scorers,
+    fetch_fpl_squad_data,
+    predict_fdorg_anytime_scorers,
+    predict_fpl_anytime_scorers,
+)
 from src.train_score import ScoreDistributionModel  # noqa: F401
 from src.train_stats import MultiOutputStatsModel  # noqa: F401
 from src.weather import fetch_stadium_weather
@@ -93,6 +100,82 @@ def load_metrics_summary() -> dict[str, Any]:
 @st.cache_data(ttl=1800, show_spinner=False)
 def load_live_weather(home_team: str, kickoff_utc_iso: str | None) -> dict[str, Any] | None:
     return fetch_stadium_weather(home_team, kickoff_utc_iso)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_fpl_data_cached() -> dict[str, dict[str, Any]]:
+    try:
+        return fetch_fpl_squad_data()
+    except Exception:
+        return {}
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_comp_scorers_cached(comp_code: str, api_key: str | None) -> dict[str, list[dict[str, Any]]]:
+    return fetch_competition_scorers(comp_code, api_key=api_key)
+
+
+# Empirical European football 6-interval goal share prior (accounts for 45+ & 90+ stoppage time)
+EMPIRICAL_TIMING_PRIOR: dict[str, float] = {
+    "0-15": 0.132,
+    "16-30": 0.148,
+    "31-45+": 0.175,
+    "46-60": 0.162,
+    "61-75": 0.173,
+    "76-90+": 0.210,
+}
+
+STATSBOMB_TIMING_ALIASES: dict[str, str] = {
+    "Man City": "Manchester City",
+    "Man United": "Manchester United",
+    "Tottenham": "Tottenham Hotspur",
+    "Newcastle": "Newcastle United",
+    "West Ham": "West Ham United",
+    "Leicester": "Leicester City",
+    "Norwich": "Norwich City",
+    "Swansea": "Swansea City",
+    "Stoke": "Stoke City",
+    "West Brom": "West Bromwich Albion",
+}
+
+
+def compute_interval_goal_probs(
+    home_team: str,
+    away_team: str,
+    lam_h: float,
+    lam_a: float,
+    raw_timing_home: dict[str, float],
+    raw_timing_away: dict[str, float],
+    timing_feats: pd.DataFrame | None,
+) -> dict[str, dict[str, float]]:
+    """Blend Stage 4 timing proportions with empirical European prior & Stage 2 lambdas.
+
+    Returns exact probability of >= 1 goal occurring inside each 15-minute window:
+        P(goal in bin k) = 1 - exp(-lambda_team * share_k)
+    """
+    known_sb = set(timing_feats["team"].unique()) if timing_feats is not None and not timing_feats.empty else set()
+    has_h_hist = (home_team in known_sb) or (STATSBOMB_TIMING_ALIASES.get(home_team, "") in known_sb)
+    has_a_hist = (away_team in known_sb) or (STATSBOMB_TIMING_ALIASES.get(away_team, "") in known_sb)
+
+    shares_h: dict[str, float] = {}
+    shares_a: dict[str, float] = {}
+    for b in TIME_BINS:
+        prior = EMPIRICAL_TIMING_PRIOR[b]
+        mh = raw_timing_home.get(b, prior)
+        ma = raw_timing_away.get(b, prior)
+        # Blend 50/50 with empirical prior if club has historical event data, else lean on prior
+        shares_h[b] = (0.50 * mh + 0.50 * prior) if has_h_hist else (0.20 * mh + 0.80 * prior)
+        shares_a[b] = (0.50 * ma + 0.50 * prior) if has_a_hist else (0.20 * ma + 0.80 * prior)
+
+    sum_h = sum(shares_h.values()) or 1.0
+    sum_a = sum(shares_a.values()) or 1.0
+    shares_h = {b: v / sum_h for b, v in shares_h.items()}
+    shares_a = {b: v / sum_a for b, v in shares_a.items()}
+
+    prob_h = {b: float(1.0 - np.exp(-lam_h * shares_h[b])) for b in TIME_BINS}
+    prob_a = {b: float(1.0 - np.exp(-lam_a * shares_a[b])) for b in TIME_BINS}
+    prob_any = {b: float(1.0 - np.exp(-(lam_h * shares_h[b] + lam_a * shares_a[b]))) for b in TIME_BINS}
+    return {"home": prob_h, "away": prob_a, "any": prob_any}
 
 
 # ---------------------------------------------------------------------------
@@ -320,11 +403,17 @@ def build_score_heatmap(mat: np.ndarray, home: str, away: str) -> go.Figure:
     return fig
 
 
-def build_timing_chart(home: str, away: str, timing_home: dict[str, float], timing_away: dict[str, float]) -> go.Figure:
+def build_timing_chart(
+    home: str,
+    away: str,
+    timing_home: dict[str, float],
+    timing_away: dict[str, float],
+    timing_any: dict[str, float] | None = None,
+) -> go.Figure:
     fig = go.Figure()
     fig.add_trace(
         go.Bar(
-            name=home,
+            name=f"{home} Cetak Gol",
             x=TIME_BINS,
             y=[timing_home.get(b, 0.0) * 100.0 for b in TIME_BINS],
             marker_color="#10B981",
@@ -334,7 +423,7 @@ def build_timing_chart(home: str, away: str, timing_home: dict[str, float], timi
     )
     fig.add_trace(
         go.Bar(
-            name=away,
+            name=f"{away} Cetak Gol",
             x=TIME_BINS,
             y=[timing_away.get(b, 0.0) * 100.0 for b in TIME_BINS],
             marker_color="#3B82F6",
@@ -342,13 +431,26 @@ def build_timing_chart(home: str, away: str, timing_home: dict[str, float], timi
             textposition="outside",
         )
     )
+    if timing_any:
+        fig.add_trace(
+            go.Scatter(
+                name="Total Laga (Ada Gol di Menit Ini)",
+                x=TIME_BINS,
+                y=[timing_any.get(b, 0.0) * 100.0 for b in TIME_BINS],
+                mode="lines+markers+text",
+                line={"color": "#F59E0B", "width": 2.5},
+                marker={"size": 8},
+                text=[f"{timing_any.get(b, 0.0) * 100.0:.1f}%" for b in TIME_BINS],
+                textposition="top center",
+            )
+        )
     fig.update_layout(
         barmode="group",
-        title="Distribusi Probabilitas Interval Menit Gol (%)",
+        title="Estimasi Peluang Terjadinya Gol per Interval 15 Menit (%)",
         xaxis_title="Interval Menit",
-        yaxis_title="Probabilitas (%)",
-        height=340,
-        margin={"l": 40, "r": 20, "t": 50, "b": 40},
+        yaxis_title="Peluang Gol (%)",
+        height=370,
+        margin={"l": 40, "r": 20, "t": 55, "b": 40},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -629,36 +731,91 @@ def main() -> None:
                 },
             )
 
+    # Resolve league of selected teams for live Stage 3 scorers lookup
+    def _team_league(team: str) -> str:
+        if "league" not in match_feats.columns:
+            return "Premier League"
+        sub = match_feats[(match_feats["home_team"] == team) | (match_feats["away_team"] == team)]
+        return str(sub.sort_values("date")["league"].iloc[-1]) if not sub.empty else "Premier League"
+
+    home_league = _team_league(selected_home)
+    away_league = _team_league(selected_away)
+
+    # Resolve API key for football-data.org /scorers (non-EPL leagues)
+    resolved_api_key: str | None = None
+    try:
+        secret_k = str(st.secrets.get("FOOTBALL_DATA_API_KEY", "")).strip()
+        if secret_k:
+            resolved_api_key = secret_k
+    except Exception:
+        pass
+    if not resolved_api_key:
+        resolved_api_key = os.environ.get("FOOTBALL_DATA_API_KEY", "").strip() or None
+
+    def _get_live_scorers_and_injuries(team: str, team_league: str, team_lam: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+        if team_league == "Premier League":
+            fpl_data = load_fpl_data_cached()
+            scorers, injuries = predict_fpl_anytime_scorers(team, team_lam, fpl_data, top_k=5)
+            if scorers:
+                return scorers, injuries, "FPL Official API (Live EPL)"
+        comp_code = competition_code_from_league_name(team_league)
+        if comp_code:
+            comp_scorers = load_comp_scorers_cached(comp_code, resolved_api_key)
+            scorers = predict_fdorg_anytime_scorers(team, team_lam, comp_scorers, top_k=5)
+            if scorers:
+                return scorers, [], f"football-data.org ({team_league})"
+        return [], [], ""
+
+    home_scorers, home_injuries, home_src = _get_live_scorers_and_injuries(selected_home, home_league, sc["lambda_home"])
+    away_scorers, away_injuries, away_src = _get_live_scorers_and_injuries(selected_away, away_league, sc["lambda_away"])
+
+    # Compute realistic per-15-min goal probabilities for Stage 4
+    tf_ref = tables.get("timing_features")
+    interval_probs = compute_interval_goal_probs(
+        selected_home,
+        selected_away,
+        sc["lambda_home"],
+        sc["lambda_away"],
+        pred["timing"].get("home", {}),
+        pred["timing"].get("away", {}),
+        tf_ref,
+    )
+
     # --- Tabs: Stage 3 Players, Stage 4 Timing, Model Metrics ---
     tab_players, tab_timing, tab_metrics = st.tabs(
-        ["🎯 Anytime Goalscorers (Stage 3)", "⏱️ Goal Timing 6 Interval (Stage 4)", "📊 Metrik Model"]
+        ["🎯 Pencetak Gol & Cedera (Stage 3)", "⏱️ Estimasi Menit Gol (Stage 4)", "📊 Metrik Model"]
     )
 
     with tab_players:
-        home_scorers = pred["scorers"]["home"]
-        away_scorers = pred["scorers"]["away"]
         if not home_scorers and not away_scorers:
             st.info(
-                "Data pemain untuk tim ini belum tersedia di `player_features.parquet` "
-                "(CSV `football-data.co.uk` hanya memuat statistik level tim). "
-                "Stage 3 aktif otomatis saat data pemain tersedia."
+                "Data pencetak gol musim berjalan belum tersedia untuk kedua tim ini. "
+                "Pastikan `FOOTBALL_DATA_API_KEY` aktif di Streamlit Secrets (untuk non-EPL) atau koneksi internet tersedia."
             )
         else:
             p1, p2 = st.columns(2)
-            for col_box, team_label, rows in ((p1, selected_home, home_scorers), (p2, selected_away, away_scorers)):
+            for col_box, team_label, rows, injuries, src_label in (
+                (p1, selected_home, home_scorers, home_injuries, home_src),
+                (p2, selected_away, away_scorers, away_injuries, away_src),
+            ):
                 with col_box:
                     st.markdown(f"**{team_label} — Top 5 Anytime Goalscorer**")
+                    if src_label:
+                        st.caption(f"Sumber: {src_label} · dinormalisasi ke λ = {sc['lambda_home' if team_label == selected_home else 'lambda_away']:.2f}")
                     if rows:
                         p_df = pd.DataFrame(rows).rename(
                             columns={
                                 "player": "Pemain",
+                                "goals_season": "Gol Musim Ini",
+                                "xg_season": "xG Musim Ini",
                                 "lambda_player": "λ Gol",
                                 "p_anytime_goalscorer": "Peluang Gol (%)",
                             }
                         )
-                        p_df["Peluang Gol (%)"] = (p_df["Peluang Gol (%)"] * 100.0).round(2)
+                        p_df["Peluang Gol (%)"] = (p_df["Peluang Gol (%)"] * 100.0).round(1)
+                        display_cols = [c for c in ("Pemain", "Gol Musim Ini", "xG Musim Ini", "λ Gol", "Peluang Gol (%)") if c in p_df.columns]
                         st.dataframe(
-                            p_df,
+                            p_df[display_cols],
                             use_container_width=True,
                             hide_index=True,
                             column_config={
@@ -666,21 +823,34 @@ def main() -> None:
                                     "Peluang Gol (%)",
                                     format="%.1f%%",
                                     min_value=0.0,
-                                    max_value=100.0,
+                                    max_value=80.0,
                                 )
                             },
                         )
                     else:
-                        st.caption("Tidak ada data pemain untuk tim ini.")
+                        st.caption("Belum ada data pencetak gol teratas untuk tim ini di daftar top scorers liga.")
+
+                    if injuries:
+                        with st.expander(f"🚑 Info Cedera / Diragukan {team_label} ({len(injuries)} pemain)"):
+                            st.dataframe(pd.DataFrame(injuries), use_container_width=True, hide_index=True)
 
     with tab_timing:
-        if pred["timing"]["home"] and pred["timing"]["away"]:
-            st.plotly_chart(
-                build_timing_chart(selected_home, selected_away, pred["timing"]["home"], pred["timing"]["away"]),
-                use_container_width=True,
-            )
-        else:
-            st.info("Model Stage 4 (`stage4_timing_model.joblib`) atau `timing_features.parquet` belum tersedia.")
+        st.plotly_chart(
+            build_timing_chart(
+                selected_home,
+                selected_away,
+                interval_probs["home"],
+                interval_probs["away"],
+                interval_probs["any"],
+            ),
+            use_container_width=True,
+        )
+        peak_bin = max(TIME_BINS, key=lambda b: interval_probs["any"][b])
+        st.caption(
+            f"Interval paling rawan gol: **{peak_bin}'** "
+            f"(peluang ≥ 1 gol di rentang ini: **{interval_probs['any'][peak_bin] * 100:.1f}%** · "
+            f"dihitung dari $1 - e^{{-\\lambda \\cdot p_k}}$ gabungan Stage 2 & Stage 4)."
+        )
 
     with tab_metrics:
         if not metrics:
