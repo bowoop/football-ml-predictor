@@ -159,6 +159,39 @@ def compute_opponent_adjusted_xg_placeholder(features_df: pd.DataFrame) -> pd.Da
     out["away_opponent_adjusted_xg"] = (
         out["away_roll_xg_all_5"] * (out["home_roll_xg_conceded_all_5"] / shifted_league_xg)
     ).fillna(out["away_roll_xg_all_5"])
+
+    if "home_roll_shots_conceded_all_5" in out.columns and "away_roll_shots_conceded_all_5" in out.columns:
+        shifted_league_shots = (
+            ((out["shots_home"] + out["shots_away"]) / 2.0)
+            .shift(1)
+            .expanding(min_periods=1)
+            .mean()
+            .fillna(11.5)
+            .clip(lower=4.0)
+        )
+        out["home_opponent_adjusted_shots"] = (
+            out["home_roll_shots_all_5"] * (out["away_roll_shots_conceded_all_5"] / shifted_league_shots)
+        ).fillna(out["home_roll_shots_all_5"])
+        out["away_opponent_adjusted_shots"] = (
+            out["away_roll_shots_all_5"] * (out["home_roll_shots_conceded_all_5"] / shifted_league_shots)
+        ).fillna(out["away_roll_shots_all_5"])
+
+    if "home_roll_shots_on_target_conceded_all_5" in out.columns and "away_roll_shots_on_target_conceded_all_5" in out.columns:
+        shifted_league_sot = (
+            ((out["shots_on_target_home"] + out["shots_on_target_away"]) / 2.0)
+            .shift(1)
+            .expanding(min_periods=1)
+            .mean()
+            .fillna(4.0)
+            .clip(lower=1.5)
+        )
+        out["home_opponent_adjusted_sot"] = (
+            out["home_roll_shots_on_target_all_5"] * (out["away_roll_shots_on_target_conceded_all_5"] / shifted_league_sot)
+        ).fillna(out["home_roll_shots_on_target_all_5"])
+        out["away_opponent_adjusted_sot"] = (
+            out["away_roll_shots_on_target_all_5"] * (out["home_roll_shots_on_target_conceded_all_5"] / shifted_league_sot)
+        ).fillna(out["away_roll_shots_on_target_all_5"])
+
     return out
 
 
@@ -218,7 +251,9 @@ def build_match_features(
         "xg",
         "xg_conceded",
         "shots",
+        "shots_conceded",
         "shots_on_target",
+        "shots_on_target_conceded",
         "possession",
         "goals",
         "goals_conceded",
@@ -389,8 +424,8 @@ def get_match_feature_columns(df: pd.DataFrame) -> list[str]:
         "home_rest_days",
         "away_rest_days",
         "rest_days_diff",
-        "home_opponent_adjusted_xg",
-        "away_opponent_adjusted_xg",
+        "home_opponent_adjusted_",
+        "away_opponent_adjusted_",
         "home_is_starter_ratio",
         "away_is_starter_ratio",
     )

@@ -148,12 +148,19 @@ def run_full_prediction(
     tables: dict[str, pd.DataFrame],
     home_lambda_mult: float = 1.0,
     away_lambda_mult: float = 1.0,
+    kickoff_utc_iso: str | None = None,
 ) -> dict[str, Any]:
     match_feats = tables["match_features"]
     s1_model = models["stage1"]
     s2_model = models["stage2"]
 
-    X_match = _build_fixture_feature_row(match_feats, home_team, away_team, s1_model.feature_cols)
+    X_match = _build_fixture_feature_row(
+        match_feats,
+        home_team,
+        away_team,
+        s1_model.feature_cols,
+        kickoff_utc_iso=kickoff_utc_iso,
+    )
     s1_pred = s1_model.predict(X_match).iloc[0]
 
     s2_in_home = float(s1_pred.get("pred_expected_goals_home", s1_pred["pred_xg_home"]))
@@ -537,6 +544,7 @@ def main() -> None:
         tables,
         home_lambda_mult=mult_h,
         away_lambda_mult=mult_a,
+        kickoff_utc_iso=selected_kickoff_iso,
     )
     sc = pred["score"]
     stt = pred["stats"]
@@ -595,7 +603,7 @@ def main() -> None:
                     {"Statistik": "Calibrated λ (Stage 2)", selected_home: round(sc["lambda_home"], 2), selected_away: round(sc["lambda_away"], 2)},
                     {"Statistik": "Total Shots", selected_home: round(stt["shots_home"], 1), selected_away: round(stt["shots_away"], 1)},
                     {"Statistik": "Shots on Target", selected_home: round(stt["sot_home"], 1), selected_away: round(stt["sot_away"], 1)},
-                    {"Statistik": "Possession (%)", selected_home: round(stt["poss_home"], 1), selected_away: round(stt["poss_away"], 1)},
+                    {"Statistik": "Possession Est. (%)", selected_home: round(stt["poss_home"], 1), selected_away: round(stt["poss_away"], 1)},
                 ]
             )
             st.dataframe(stats_df, use_container_width=True, hide_index=True)

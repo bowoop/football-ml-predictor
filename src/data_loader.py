@@ -888,7 +888,7 @@ def load_big5_current_seasons(
             dom_h = sh_h + 1.5 * cor_h
             dom_a = sh_a + 1.5 * cor_a
             tot_dom = (dom_h + dom_a).clip(lower=1.0)
-            poss_h = (35.0 + 30.0 * (dom_h / tot_dom)).clip(25.0, 75.0)
+            poss_h = (28.0 + 44.0 * (dom_h / tot_dom)).clip(28.0, 72.0)
             poss_a = 100.0 - poss_h
 
             home_clean = raw["HomeTeam"].astype(str).str.strip()

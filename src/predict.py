@@ -32,46 +32,102 @@ from src.train_stats import MultiOutputStatsModel  # noqa: F401 (needed when unp
 from src.train_timing import _apply_temperature, _predict_full_6class_proba
 
 
+def _team_history_long(match_feats: pd.DataFrame, team: str) -> pd.DataFrame:
+    """Build chronological played-match history for a single team (INCLUDING its latest match)."""
+    as_home = match_feats[match_feats["home_team"] == team]
+    as_away = match_feats[match_feats["away_team"] == team]
+    if as_home.empty and as_away.empty:
+        available = sorted(set(match_feats["home_team"]).union(set(match_feats["away_team"])))
+        raise ValueError(f"Team '{team}' not found. Available teams ({len(available)}): {available[:15]}")
+
+    frames: list[pd.DataFrame] = []
+    if not as_home.empty:
+        frames.append(
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(as_home["date"]),
+                    "is_home": 1,
+                    "xg": as_home["xg_home"].astype(float),
+                    "xg_conceded": as_home["xg_away"].astype(float),
+                    "shots": as_home["shots_home"].astype(float),
+                    "shots_conceded": as_home["shots_away"].astype(float),
+                    "shots_on_target": as_home["shots_on_target_home"].astype(float),
+                    "shots_on_target_conceded": as_home["shots_on_target_away"].astype(float),
+                    "possession": as_home["possession_home"].astype(float),
+                    "goals": as_home["goals_home"].astype(float),
+                    "goals_conceded": as_home["goals_away"].astype(float),
+                    "market_win_prob": as_home["market_p_home"].astype(float) if "market_p_home" in as_home.columns else np.nan,
+                }
+            )
+        )
+    if not as_away.empty:
+        frames.append(
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(as_away["date"]),
+                    "is_home": 0,
+                    "xg": as_away["xg_away"].astype(float),
+                    "xg_conceded": as_away["xg_home"].astype(float),
+                    "shots": as_away["shots_away"].astype(float),
+                    "shots_conceded": as_away["shots_home"].astype(float),
+                    "shots_on_target": as_away["shots_on_target_away"].astype(float),
+                    "shots_on_target_conceded": as_away["shots_on_target_home"].astype(float),
+                    "possession": as_away["possession_away"].astype(float),
+                    "goals": as_away["goals_away"].astype(float),
+                    "goals_conceded": as_away["goals_home"].astype(float),
+                    "market_win_prob": as_away["market_p_away"].astype(float) if "market_p_away" in as_away.columns else np.nan,
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True).sort_values("date").reset_index(drop=True)
+
+
 def _latest_team_row(
     match_feats: pd.DataFrame,
     team: str,
     side: str,
     feature_cols: list[str],
+    kickoff_date: pd.Timestamp | None = None,
 ) -> dict[str, float]:
-    """Extract the most recent rolling form values for ``team`` to build a pre-match row."""
-    as_home = match_feats[match_feats["home_team"] == team]
-    as_away = match_feats[match_feats["away_team"] == team]
+    """Compute true up-to-date rolling 5 & 10 features INCLUDING the team's latest played match."""
+    hist = _team_history_long(match_feats, team)
+    is_home_val = 1 if side == "home" else 0
+    venue_hist = hist[hist["is_home"] == is_home_val]
 
-    if as_home.empty and as_away.empty:
-        available = sorted(set(match_feats["home_team"]).union(set(match_feats["away_team"])))
-        raise ValueError(f"Team '{team}' not found. Available teams ({len(available)}): {available[:15]}")
-
-    last_home = as_home.sort_values("date").iloc[-1] if not as_home.empty else None
-    last_away = as_away.sort_values("date").iloc[-1] if not as_away.empty else None
-
-    if last_home is not None and (last_away is None or last_home["date"] >= last_away["date"]):
-        latest_any = last_home
-        any_prefix = "home_"
+    # Real rest days since the team's most recent played match
+    last_date = hist["date"].iloc[-1]
+    if kickoff_date is not None and pd.notna(last_date):
+        target_naive = kickoff_date.tz_localize(None) if kickoff_date.tzinfo is not None else kickoff_date
+        rest_days = float(np.clip((target_naive - last_date).days, 1, 30))
     else:
-        latest_any = last_away
-        any_prefix = "away_"
+        rest_days = 7.0
 
-    venue_row = last_home if side == "home" else last_away
-    venue_prefix = f"{side}_"
-
-    values: dict[str, float] = {}
+    values: dict[str, float] = {f"{side}_rest_days": rest_days}
     for col in feature_cols:
-        if not col.startswith(f"{side}_"):
+        if not col.startswith(f"{side}_roll_"):
             continue
-        suffix = col[len(side) + 1 :]
-        if "_venue_" in suffix and venue_row is not None and f"{venue_prefix}{suffix}" in venue_row.index:
-            values[col] = float(venue_row[f"{venue_prefix}{suffix}"])
-        elif f"{any_prefix}{suffix}" in latest_any.index:
-            values[col] = float(latest_any[f"{any_prefix}{suffix}"])
+        # Pattern: <side>_roll_<stat>_<all|venue>_<window>
+        remainder = col[len(f"{side}_roll_") :]
+        parts = remainder.rsplit("_", 2)
+        if len(parts) != 3:
+            continue
+        stat_name, scope, win_str = parts
+        try:
+            win = int(win_str)
+        except ValueError:
+            continue
+        if stat_name not in hist.columns:
+            continue
+
+        src_series = (venue_hist[stat_name] if scope == "venue" and not venue_hist.empty else hist[stat_name]).dropna()
+        if not src_series.empty:
+            values[col] = float(src_series.tail(win).mean())
         elif col in match_feats.columns:
             values[col] = float(match_feats[col].median())
 
-    values[f"{side}_rest_days"] = 7.0
+    for starter_col in (f"{side}_is_starter_ratio",):
+        if starter_col in feature_cols:
+            values[starter_col] = 1.0
     return values
 
 
@@ -80,20 +136,39 @@ def _build_fixture_feature_row(
     home_team: str,
     away_team: str,
     feature_cols: list[str],
+    kickoff_utc_iso: str | None = None,
 ) -> pd.DataFrame:
+    kickoff_dt = pd.to_datetime(kickoff_utc_iso, errors="coerce") if kickoff_utc_iso else None
     row: dict[str, float] = {}
-    row.update(_latest_team_row(match_feats, home_team, side="home", feature_cols=feature_cols))
-    row.update(_latest_team_row(match_feats, away_team, side="away", feature_cols=feature_cols))
+    row.update(_latest_team_row(match_feats, home_team, side="home", feature_cols=feature_cols, kickoff_date=kickoff_dt))
+    row.update(_latest_team_row(match_feats, away_team, side="away", feature_cols=feature_cols, kickoff_date=kickoff_dt))
     row["rest_days_diff"] = row.get("home_rest_days", 7.0) - row.get("away_rest_days", 7.0)
 
-    league_avg_xg = float(((match_feats["xg_home"] + match_feats["xg_away"]) / 2.0).mean())
-    league_avg_xg = max(league_avg_xg, 0.5)
+    league_avg_xg = max(float(((match_feats["xg_home"] + match_feats["xg_away"]) / 2.0).mean()), 0.5)
     row["home_opponent_adjusted_xg"] = row.get("home_roll_xg_all_5", 1.35) * (
         row.get("away_roll_xg_conceded_all_5", 1.35) / league_avg_xg
     )
     row["away_opponent_adjusted_xg"] = row.get("away_roll_xg_all_5", 1.35) * (
         row.get("home_roll_xg_conceded_all_5", 1.35) / league_avg_xg
     )
+
+    if "home_opponent_adjusted_shots" in feature_cols or "away_opponent_adjusted_shots" in feature_cols:
+        league_avg_shots = max(float(((match_feats["shots_home"] + match_feats["shots_away"]) / 2.0).mean()), 4.0)
+        row["home_opponent_adjusted_shots"] = row.get("home_roll_shots_all_5", 11.5) * (
+            row.get("away_roll_shots_conceded_all_5", 11.5) / league_avg_shots
+        )
+        row["away_opponent_adjusted_shots"] = row.get("away_roll_shots_all_5", 11.5) * (
+            row.get("home_roll_shots_conceded_all_5", 11.5) / league_avg_shots
+        )
+
+    if "home_opponent_adjusted_sot" in feature_cols or "away_opponent_adjusted_sot" in feature_cols:
+        league_avg_sot = max(float(((match_feats["shots_on_target_home"] + match_feats["shots_on_target_away"]) / 2.0).mean()), 1.5)
+        row["home_opponent_adjusted_sot"] = row.get("home_roll_shots_on_target_all_5", 4.0) * (
+            row.get("away_roll_shots_on_target_conceded_all_5", 4.0) / league_avg_sot
+        )
+        row["away_opponent_adjusted_sot"] = row.get("away_roll_shots_on_target_all_5", 4.0) * (
+            row.get("home_roll_shots_on_target_conceded_all_5", 4.0) / league_avg_sot
+        )
 
     ordered = {c: row.get(c, float(match_feats[c].median()) if c in match_feats.columns else 0.0) for c in feature_cols}
     return pd.DataFrame([ordered])
